@@ -1,13 +1,16 @@
 ---
-title: "Shared coefficients and shared baseline"
+title: "Shared coefficients and shared baselines"
 author: "Terry Therneau and Elizabeth Atkinson"
-date: "May 2025"
+date: 2025-12-18
+date-format: "[December 2025]"
 bibliography: refer.bib
+number-sections: true  # always number sections, pdf or html output
 format: 
     html:
       toc: true
-      number-sections: true
       toc-depth: 3
+    pdf: 
+      highlight-style: monochrome
 vignette: >
  %\VignetteIndexEntry{Shared coefficients and shared baseline}
   %\VignetteEngine{quarto::html}
@@ -18,6 +21,8 @@ execute:
 
 ```{r setup, echo=FALSE}
 library(survival)
+if (packageVersion("survival") < "3.8.14")
+    stop("survival version 3.8.14 or greater is required")
 library(knitr)
 library(splines)
 library(gt)
@@ -30,24 +35,39 @@ opts_chunk$set(comment=NA, tidy=FALSE, highlight=FALSE, echo=TRUE,
 options(contrasts= c("contr.treatment", "contr.poly"),
         show.signif.stars = FALSE, continue=" ", width=70)
 #palette("Okabe-Ito") # color blind friendly
+table2 <- function(...) table(..., useNA="ifany") 
 ```
 
 
-
-This vignette is still an early draft.  
-
 # Background
 
-A multi-state hazards (MSH) model will model the transitions between multiple
-states.  An example is analysis of the NAFLD data, whose transition diagram
-is shown in @fig-nafld1; living patients will have 0--3 of the
-following metabolic comorbidities: diabetes, hypertension, and
-hyperlipidemia.
-In this figure there are 10 transitions (arrows).
+A multi-state hazards (MSH) model fit using the `coxph` function allow 
+us to jointly model transtions between multiple states.
+By default, the `coxph` fit will have a separate baseline hazard for each
+transition and separate coefficients for each transtion.
+Consider for instance a simple model with 3 states of entry/illness/death, a
+data set where the three transitions of health:illness,
+health:death and illness:death are observed, and 4 covariates x1, x2, x3, x4.
+The multistate fit below would have 3 strata and 12 covariates.
+
+```{r, echo=TRUE, eval=FALSE}
+fit <- coxph(Surv(time1, time2, state) ~ x1 + x2 + x3 + x4, 
+             data=test, id=ptnum)
+```
+
+There is a richer palette of choices than this available, however. For instance
+
+ * Some predictors may play a role for only select transitions
+ * A predictor may be constrained to have the same coefficient across a 
+   specified subset of transitions
+ * One or more transitions may share a common or proportional baseline hazard.
+ 
+We have found this capabilty to be useful in real analyses, but it also entails
+some more subtle aspects.
 For any given pair of transitions a:b and c:d there are 6 different choices
 to organize the coefficients and  baseline hazards,
-shown in @tbl-ch8choice. This document explores both
-technical and statistical aspects of those choices.
+shown in @tbl-ch8choice. This document explores these via a set of examples
+that have arisen in our work.
 
 ```{r tbl-ch8choice, echo=FALSE}
 #| tbl-cap: Choices for any pair of transitions in a multistate model.
@@ -62,17 +82,24 @@ gt(tab) |>
 
 # Data
 
-We will use two running examples in this document.
+We will use three running examples in this document.
+## NAFLD (MASLD)
 The first is data on non-alcoholic liver disease (NAFLD) which is represented
 by the state space shown in @fig-nafld1.
-Living subjects can have one or more of three metabolic comorbidities of
+Living subjects can have one or more of the three metabolic comorbidities of
 diabetes, hypertension and hyperlipidemia. The study focuses on the impact of
-a NAFLD diagnosis on the rate at which subjects progress through the 
-three states.
-
+a NAFLD diagnosis on the rate at which subjects progress through these
+three states, and on to death.
+The data and a primary analysis are described in Allen et al [@Allen18].
+Since that report the disease has been renamed as metabolic 
+dysfunction–associated steatotic liver disease (MASLD), but data sets in
+the survival package retain the old nomenclature.
 
 ```{r fig-nafld1, echo=FALSE}
-#| fig-cap: State space for the NAFLD data. The dashed lines are transitions that would not be observed if monitoring were continuous, but are present in the observed data. 
+#| fig-cap: >
+#|  State space for the NAFLD data. The dashed lines are transitions that would
+#|  not be observed if monitoring were continuous, but are present in the 
+#|  observed data. 
 
 mstate <- c("0mc", "1mc", "2mc", "3mc", "Death")
 mmat <- matrix(0, 5, 5, dimnames=list(mstate, mstate))
@@ -83,6 +110,8 @@ statefig(rbind(4,1), mmat, alty=c(1,2,1,2,2,1,1,1,1,1))
 ```
 
 ```{r ndata, echo=FALSE}
+# Build a time-dependent data set using tmerge
+
 ndata <- tmerge(nafld1[,1:8], nafld1, id=id, death= event(futime, status))
 ndata <- tmerge(ndata, subset(nafld3, event=="nafld"), id, 
                 nafld= tdc(days))
@@ -108,25 +137,84 @@ ndata$age2 <- ndata$age + ndata$tstop/365.25
 scount <- table(ndata$cstate) # used in text later
 ```
 
-Below is the transition table for the data set.  
-A direct transition from 0 to 3 of the comorbidities can not occur,
-biologically; no one aquires both hypertension and diabetes on the exact
-same second of the exact same day.
+Below is the table of observed transitions in the data set.
+Biologically, a direct transition from $k$ to $k+2$ of the comorbidities 
+should not occur; e.g., no one aquires both hypertension and diabetes on
+the exact same second of the exact same day.
 We observe 4 such transitions, however, because our observation of any subject 
 is intermittent.
 These "jump" transitions, the dotted lines in @fig-nafld1,
-are a motivation for shared coefficient models.
+will b a motivation for shared coefficient models.
 
 ```{r ndata2} 
-check1 <- survcheck(Surv(age1, age2, event) ~ nafld + male, data=ndata, 
+ncheck <- survcheck(Surv(age1, age2, event) ~ nafld + male, data=ndata, 
                    id=id, istate=cstate)
 
-check1$transitions
+ncheck$transitions
 ```
 
+## Primary biliary cholangitis
 
-```{r fig-pbc1, echo=FALSE}
-#| fig-cap: State space for the PBC example.
+```{r, fig-pbcbili, echo=FALSE}
+#| fig-cap: >
+#|  Bilirubin values over time, for a subset of the PBC subjects. 
+#|  Deaths are marked with a circle.
+count <- table(pbcseq$id)
+p10 <- subset(pbcseq, id %in% names(count)[count>10])
+set.seed(1965)  # a good year
+idx <- unique(p10$id)
+p10$age1 <- p10$age + p10$day/365.25  # age at measurement
+plast <- subset(p10, !duplicated(id, fromLast=TRUE))
+plast$fage <- plast$age + plast$futime/365.25  # age at last fu
+
+opar <- par(mfrow=c(2,2), mar=c(5,5,1,1))
+for (j in 1:4) {
+    plot(bili ~ age1, p10, log='y',type='n', xlab="Age, years",
+         ylab='Bilirubin, mg/dL')
+    for (i in seq(j, length(idx), by=4)) {
+        who <- (p10$id == idx[i])
+        lines(bili ~age1, p10, subset= who, col= 1 + i%%7, lwd=1)
+        # It turns out that segments were not visible: almost all are <1 year
+        #with(subset(plast, id== idx[i]),
+        #     segments(age1, bili, fage, bili, lty=1, 
+        #         col= 1 + i%%7))
+        k <- (plast$status==2 & plast$id== idx[i])
+        if (any(k)) {
+            points(plast$fage[k], plast$bili[k], pch=1, 
+                          col= 1 + i%%7)  
+        }
+    }
+    abline(h=1.3, lty=3)
+}
+par(opar)
+``` 
+
+Our second example will use the primary biliary cholangitis (PBC) data
+set found in the `pbcseq` data set.  This contains information on 312
+subjects who were enrolled in a clinical trial, and have repeated measurements
+of liver function.
+Primary biliary cholangitis is an inflammatory disease, thought to be of
+auto-immune origin, characterized by a slow but inexhortable loss of the small
+bile ducts in the liver. As scar replaces functional tissue, 
+bilirubin and other markers of
+liver compromise rise slowly over time, then steeply once the liver's
+excess capacity has been exhausted. 
+@fig-pbcbili shows the path of bilirubin over time for a subset of 
+the subjects.
+
+The analysis will use the state space shown in @fig-pbc1.
+The states in this example have been created by categorization of the continuous
+bilirubin variable into 3 groups. 
+Code to create the data and the resulting transition table are shown below.
+We have decided not to use any laboratory values with 7 days of death, to avoid
+the acute hyperbilirubemia that can occur during final multi-organ failure.
+Many of the reverse transitions (dotted lines in the state space figure) 
+will be subjects whose measured bilirubin is currently near one of the 
+cut points. There are very few 'double' jumps,
+from normal bilirubin to $>4$ or vice-versa.
+
+```{r, fig-pbc1, echo=FALSE}
+#| fig-cap: State space for the PBC example
 pstate <- c("bili <=1", "bili 1-4", "bili > 4", "Death")
 pmat <- matrix(0, 4, 4, dimnames= list(pstate, pstate))
 pmat[1,2] <- pmat[2,3] <- 1
@@ -136,67 +224,82 @@ pmat[1:3, 4] <- 1
 statefig(rbind(3,1), pmat) #, alty=c(1,2,1,1, 2,1,1,1,1))
 ```
 
-The primary biliary cholangitis state space is shown in @fig-pbc1.
-The states in this example are created by categorization of the continuous
-bilirubin variable. 
-Primary biliary cholangitis is an inflammatory disease, thought to be of
-auto-immune origin, characterized by a slow but inexhortable loss of the small
-bile ducts in the liver, as scar replaces functional tissue. 
-Bilirubin and other markers of
-liver compromise rise slowly over time, then more quickly once the liver's
-excess capacity has been exhausted. 
-@fig-pbc1 shows a multi-state model that includes bilirubin
-progression.  Many of the reverse
-transitions (dotted lines in the figure) will be subjects whose true 
-bilirubin value is currently near one of the cut points. There are
-very few observed jumps from normal bilirubin to $>4$ or vice-versa
-(3 and 1, respectively).
+```{r pdata}
+#  Create a timeline style data set (see the timeline data vignette)
+#  For all subjects the last fu is after the last visit with lab values,
+#   so paste the lastfu visit as a last row for each subjects
+#
+dlab <- with(pbcseq, status==2 & day >= (futime-7)) # within 7 days of death
+labs <- subset(pbcseq, !dlab, c(id, day, trt, age, ascites, edema,
+                                           bili, albumin))
+labs$bili3 <- cut(labs$bili, c(0,1,4,100), c("0-1", "1-4", "4+"))
+lfu  <- with(subset(pbcseq, !duplicated(id)),
+              data.frame(id=id, day=futime, death= 1*(status==2)))
+pdata <- merge(labs, lfu, by=c("id", "day"), all=TRUE)
+temp <- with(pdata, ifelse(!duplicated(id, fromLast=TRUE), 4*death,
+                           as.numeric(bili3)))
+pdata$bstate <- factor(temp, 0:4, c("censor", "bili 0-1", "bili 1-4", "bili >4",
+                                    "death"))
+pcheck <- survcheck(Surv2(day, bstate) ~ 1, pdata, id=id)
+pcheck$transitions
+```
 
-```{r pdata, echo=FALSE}
-pdat0 <- subset(pbcseq, !duplicated(id))
-pdat0$bili3 <- cut(pdat0$bili, c(0,1,5,100), c("normal", "1-4", ">4"))
-pdat0$agrp  <-  cut(-pdat0$albumin, c(-100, -3.5, -3, 0),
-                   c("normal", "3-3.5", "<3"))
-pdat0$death <- 1*(pdat0$status ==2)
-pdat0$year  <- pdat0$futime/365.25   # so I can skip "xscale=365.25" below
-pdata <- tmerge(pdat0[,c(1,4:6)], pdat0, id=id,
-                 death = event(futime, death),
-                 options= list(tstart="day1", tstop="day2"))
-# I have arbitrarily decided not to make use of any new lab within 30
-#  days of death.  This loses 33 bilirubin values.
-ptemp <- subset(pbcseq, !(status ==2 & (futime <= (day + 7))))
-ptemp$bili3 <- cut(ptemp$bili, c(0, 1, 4, 100), c("normal", "1-4", ">4"))
-ptemp$agrp  <- cut(-ptemp$albumin, c(-100, -3.5, -3, 0),
-                   c("normal", "3-3.5", "<3"))
-pdata <- tmerge(pdata, ptemp, id=id, edema = tdc(day, edema),
-                bili= tdc(day, bili), albumin = tdc(day, albumin),
-                protime = tdc(day, protime),
-                bili3 = tdc(day, bili3), b3= event(day, as.numeric(bili3)),
-                agrp  = tdc(day, agrp))
-# To use bili3, a factor, as an event I'd first need to add censor as a 
-#  first level.  But for a numeric tmerge knows to use 0=censor.
+## Dementia
+The third example is from a study of the impact of multiple factors on the
+progression of cognitive loss. A description of the study and primary 
+results can be found in Jack et al [@Jack22], a variant of the data is
+found in the dementia data set.
 
-# Now create the multistate dataset using bilirubin groups
-# 1. By definition, bilirubin can only change on 'pbcseq' days
-# 2. Don't count two visits in the same state as a transition
-temp <- with(pdata, ifelse(death, 4,
-                           ifelse(as.numeric(bili3)==b3, 0, b3)))
-pdata$bstate <- factor(temp, 0:4, c("none", "normal", "1-4", ">4", "death"))
-pdata$age1 <- with(pdata, age + day1/365.25)
-pdata$age2 <- with(pdata, age + day2/365.25)
-pdata$year1 <- pdata$day1/365.25
-pdata$year2 <- pdata$day2/365.25
-pcheck <- survcheck(Surv(year1, year2, bstate) ~ 1, pdata, id=id, istate=bili3)
-``` 
+```{r, jack22, echo=FALSE}
+# Note, the dementia data set is in timeline form
+mcsa <- subset(mshmm::dementia, select= c(ptnum, age, male, any.e4, cmc, dx))
+
+#
+# collapse the diagnosis to ND, *ever* dementia, death
+#  
+temp <- c(1,2,2,3,2,3,4)[mcsa$dx]
+tmax <- function(x) ifelse(x==1, 1, cummax(x))  # max so far, ignoring censoring
+temp2 <- unlist(tapply(temp, mcsa$ptnum, tmax))
+mcsa$dstate <- factor(temp2, 1:4,
+                     c("censor", "ND", "dementia", "death"))
+dcheck <- survcheck(Surv2(age, dstate) ~1, mcsa, id=ptnum)
+# test$transitions should show 0 reversions to ND, i.e., dementia:ND entries
+dcheck$transitions
+```
+
+The Mayo Clinic Study of Aging is based on an age and sex stratified sample
+from Olmsted County, Minnesota.
+Subjects are followed forward from enrollment, with 
+planned study visits every 15 months.
+This example uses the simplest cognitive
+measure of non-demented, demented, death, with age, male sex, and CMC as
+predictors. The cardio-metabolic conditions (CMC) variable is a count of
+the presence or history of seven conditions:  hypertension, hyperlipidemia, 
+cardiac arrhythmias, coronary artery disease, congestive heart failure, 
+diabetes mellitus, and stroke.
+A simpler analysis uses the 3 state model of ND/dementia/death, a more complex
+model will subdivide the ND and dementia states by CMC status.
 
 
 # Separate hazards
 
 ## Separate coefficients
 
-Separate coefficients and separate hazards for each transition is the 
-default for a multi-state hazards (MSH) model using `coxph`. The code
-below uses the NAFLD data.
+The MSH model fit by coxph is based on observed events, i.e., there is a
+term in the likelihood for each transition.
+An underlying assumption of the model is that for each subject, over the
+time window of their observation, we observe all of their transtions.
+The default setup for coxph is thus to view the transitions table as a
+definitive source: every pair of states j, k for which a j:k transition
+was observed is a transition type that can occur.
+The default action of the routine is to treat each unique $j:k$ transition
+as a separate baseline hazard, and each hazard has its own set of
+coefficients.
+(Whether a j:k transition that did not occur actually *could* occur is a
+moot point, as the estimate is 0 for one that cannot occur, and 0 for one that
+could but never did.)
+
+The code below uses the NAFLD data.
 
 ```{r nfit1, warning=TRUE, message=TRUE}
 nfit1 <- coxph(Surv(age1, age2, event) ~ nafld + male, data = ndata,
@@ -205,80 +308,22 @@ round(coef(nfit1, matrix=TRUE), 2)
 ```
 
 The fit has given a warning about a potentially infinite coefficient.
-Indeed, a look at the coefficient matrix shows a value of 12.8 for male
-sex, for the 1:4 (0MC to 3MC) transition, exp(12.8) $> 362000$ which is
-effectively infinite for a sample of 17 thousand subjects, and the log
-partial likelihood had not yet reached its maximum.
-Further checking shown below identifies that 0/4246 female and 4/3675 males who
-were "at risk" for a 0mc:3mc jump had such an event, the hazard ratio
-for male sex is $.001/0 = \infty$.  We will address this issue in
-@sec-sect2.
+Indeed, the coefficient matrix shows a value of 12.8 for male
+sex for the 1:4 (0MC to 3MC) transition;
+a value of exp(12.8) $> 362000$ is
+effectively infinite for this sample of 17 thousand subjects.
+Further checking identifies that 0 if 4246 females and 4 of 3675 males who
+were "at risk" for a 0mc:3mc jump had a Omc:3mc event, the hazard ratio
+for male sex is thus $.001/0 = \infty$.
 
-```{r nfcheck1}
-temp <- with(subset(ndata, cstate=="0mc"), table(event, male))
-temp <- rbind(temp, Total= colSums(temp))
-temp
-```
-
-
-The underlying `coxph` code fits all 10 of the transitions in 
-model `nfit1`
-simultaneously by creating a stacked data set.
-Two internal matrices `cmap` and `smap` direct the setup of the
-computation.
-
-```{r nfit1b}
-## internal mapping matrices
-nfit1$cmap
-nfit1$smap
-
-## number of data rows in each state
-table(ndata$cstate)
-```
-
-The `cmap` and `smap` matrices are used by the internal 
-`stacker` routine to create expanded
-data used for the partial likelihood solution.
-The result has an expanded `X`, `Y` and `transition` 
-variables which contain first all the data rows for transition 1 
-(0mc:1mc, `r scount[1]` rows), 
-then for transition 2 (0mc:2mc, `r scount[1]` rows, 
-etc. up to transition 10 (3mc:death, `r scount[4]` rows).
-The transition variable has repeated values of 1, 1, ... , 1, 2, ... ,
-2, 3, ... 10.
-The first block of the expanded `Y` has a simple 0/1 status with 1 for
-a transition from 0mc to 1mc for the observations in that block.
-The expanded `X` matrix is block diagonal for this fit, as shown in
-@eq-blockdiag.
-Here $X^{(1)}$ is all the rows of the data that are at risk for the first
-transtion (`r scount[1]` rows, 2 columns), and etc. to $X^{(10)}$ for the
-tenth transition.
-The final matrix has 20 columns, one for each coefficient, and
-`r sum(4:1 * scount)` rows.
-The 20 coefficients for the 10 transitions are now fit all at once using
-a single call to the internal Cox model fitting routine `agreg.fit`,
-with the transition as a strata.
-
-$$
- \left( \begin{array}{cccc} X^{(1)} &0 & \ldots & 0 \\
-   0 & X^{(2)} & \ldots & 0 \\
-   0 & \vdots & \ddots & \vdots \\
-   0 &  0  &     0     & X^{(10)} \end{array} \right) 
-$$ {#eq-blockdiag}
 
 ## Shared coefficients {#sec-sect2}
 
-You will have noticed that `nfit1` gave a warning message that coefficient
-8 appears to be infinite, which is the estimated male effect for the 1:4
-transition. 
- There are only 4 0mc to 3mc transitions in the data, and all of
-them are males, so indeed the MLE solution is $\hat \beta= \infty$;
-there simply are not enough events in this stratum to estimate 2 coefficients.
-The other two jumps of Omc:2mc and 1mc:3mc also have small counts.
-
-Biologically, we know that acquisition of 2 new comorbidities on the same
-exact day does not actually happen. An alternative model is to have coefficients
-for an increase from 0mc to "one or more" and from 1mc to "two or more".
+The prior fit failed due to the tiny number of 0mc:1mc transitions.
+The other two double jumps of Omc:2mc and 1mc:3mc also have small counts.
+An alternative model is to have nafld and male coefficients
+for an increase from 0mc to "one or more", and a second pair of 
+coefficients for the transition from 1mc to "two or more".
 This is shown below.
 
 ```{r nfit2}
@@ -288,43 +333,44 @@ nfit2 <- coxph(list(Surv(age1, age2, event) ~ nafld + male,
                data=ndata, id= id, istate= cstate)
 nfit2$cmap
 
-round(coef(nfit2, matrix=TRUE), 2)
+print(nfit2, digits=1)
 ```
 
 When the model formula is a list of formulas, the first formula is the
-default for all transtions and subsequent lines amend that formula for
-selected transtions.  Variables can be add or removed in the same way
+default for all transtions, while subsequent lines amend the formula for
+selected transtions.  Variables are added or removed in the same way
 as `update.formula`.
-The `common` modifier signals common coefficients for these variables
-and transitions.
+The `common` modifier signals common coefficients for the given variables
+across the specified transitions.
+The `cmap` component of the fit shows the mapping between the coefficient
+vector `coef(nfit2)` and the transitions, and verifies that the 1:2, 1:3
+and 1:4 transitions share a coefficient for nafld and a separate coefficient 
+for male.
 
 The final model has 14 coefficients instead of 20, and
-the overall risk of exp(.18) = 1.2 for males for the 0:mc to 1+ transition
+the overall risk of exp(.18) = 1.2 for males for the 0mc to 1+ transition
 is much more sensible.
-The expanded X matrix in this model will have the same number of rows
-as before, but 14 rather than 20 columns.
-It is no longer block diagonal, column 1 for instance now has non-zero entries
-in 3 different transition blocks.
-
-The coefficient vector found in the fit object has 14 unique entries and the
+The coefficient vector found in the fit object has 14 length 14 and the
 estimated variance/covariance matrix is 14 by 14, these are what are returned
 by the `coef` and `vcov` functions.
-These choices make the MSH model results better fit in to the standard Cox
-model framework. The `matrix=TRUE` modifier for `coef` gives a more
+These choices make the MSH model results better fit in to the standard R
+model framework, as opposed to having a coefficient component with
+repeats. The `matrix=TRUE` modifier for `coef` gives a more
 user friendly printout.
 
 ## Predicted values
 
-For predicted values from a MSH model, we will normally want to show 
-separate predictions for each transition.
-For linear predictors, this is facilitated by the `matrix` argument
-to `coef.coxphms` and `vcov.coxphms`, the MSH methods for the
-coef and vcov methods.
+With respect to linear predictors from a MSH model, we will normally want to 
+show separate values for each transition.
+For linear predictors, this is facilitated by a `matrix` argument
+to the coxphms methods for `coef` and `vcov`.
 For example
 
 ```{r predict1}
 eta2 <- model.matrix(nfit2) %*% coef(nfit2, matrix=TRUE)
 dim(eta2)
+round(eta2[1:5,], 3)
+
 nrow(ndata)
 
 v2 <- vcov(nfit2, matrix=TRUE)
@@ -332,39 +378,122 @@ dim(v2)
 ```
 
 The `model.matrix` function for the fit returns the standard X matrix, 
-which is the correct object for this task, not the expanded one which was
-needed (temporarily) for computing the fit. 
+with one row per observation and one column per covariate.
+The matrix form of the coefficients has one row per covariate and one
+column per transition.
 Then `eta2` is a matrix with one row for each observation in the
 data set and one column for each transition.
-This matrix contains more values than we need, formally.  Observation 1
-is a row with current state of `cstate = 0mc`, for instance, so one could
-argue that the 2mc:death entry of row 1 is not ``relevant'' to that row of 
-the data.
 
-Predicted probability in state curves, however, are always for a hypothetical
-subject, in which case we do want all the predicted hazards,
-since all the hazards are needed to compute absolute risks. Remember that a
-predicted curve is for a particular subject (covariate values) at a particular
-time (age) in a particular starting state.
+A second and perhaps more important prediction is the set of probability
+in state curves $p(t)$.
+At any time point $t$, $p(t)$ is a vector with one element per state.
+A set of predicted probability in state curves $p(t)$ will be for a single 
+subject (covariate values) starting at a particular time (age) 
+and in a particular starting state.
 We find it helpful to use the mental picture
-of "prediction for the patient currently sitting across from me in the
+of prediction "for the patient currently sitting across from me in the
 examination room", i.e., absolute prediction is always specific.
 For an ordinary alive/dead KM where everyone starts at time 0 we don't have
-to think about starting state and starting time, but for multistate they
+to think about starting state or starting time, but for multistate they
 are necessary.
 
-```{r predict1b}
-# predicted curves for a 50 year old female with and without NAFLD, who
-#  starts with none of the comorbidities.  Solid= NAFLD.
+```{r fig-pstaten2, echo=FALSE}
+#| fig-cap: >
+#|  Predicted curves for a 50 year old female with (dashed) and without (solid)
+#|   NAFLD, who starts with none of the comorbidities. 
 dummy <- data.frame(nafld= 0:1, male=0)
-pstate2 <- survfit(nfit2, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
-plot(pstate2, col=rep(1:5, each=2), lty=1:2, lwd=2,
+pstaten2 <- survfit(nfit2, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
+plot(pstaten2, col=rep(1:5, each=2), lty=1:2, lwd=2, xmax=100,
      xlab="Age", ylab="Probability in state")
 legend(70, 1, c("0mc", "1mc", "2mc", "3mc", "death"), col=1:5, lty=1, lwd=2,
        bty='n')
 ```
+
+Figure @fig-pstaten2 shows the predicted probability in state predictions for
+two subjects with and without NAFLD at age 50. 
+Below is the code for the curve along with the predicted mean time in state
+along with $p(t)$ at select ages.
+The restricted mean time in state, or sojourn time, is equal to the area 
+under each $p(t)$ curve.
+A NAFLD subject has a longer expected time in the 3MC state, for instance,
+and a higher probability of being in that state at age 80.
+
+```{r, pstaten2}
+dummy <- data.frame(nafld= 0:1, male=0)
+pstaten2 <- survfit(nfit2, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
+print(pstaten2, rmean=100, digits=3)
+print(summary(pstaten2, time=c(50,60, 70, 80)), digits=2)
+```
   
-(Yet to do: show examples with predict())
+## Model statements
+Before proceeding to more complicated models, we take an aside to 
+describe the options for a list of models.
+Here are some examples using the NAFLD data. 
+(The model below is not meant to be medically sensible.)
+```{r, exampleform}
+sdata <- data.frame(state= nfit2$states,
+                    M1 = c(0,1,1,1,0),
+                    M2 = c(0,0,1,1,0),
+                    alive=c(1,1,1,1,0))
+test <- coxph(list(Surv(age1, age2, event) ~ nafld, 
+                   '0mc':M1(1) ~ male + nafld/ common,
+                   M1(1):M1(1) ~ htn,
+                   alive(1): death ~ male / shared,
+                   c("0mc", "1mc"): state("2mc") ~ nafld + 1/ common),
+              ndata, id=id, istate=cstate, statedata = sdata)
+test$cmap
+test$smap
+```
+
+ * Behind the scenes, the code maintains a separate formula for every 
+   transition. Each of these
+ is intitialized using the default formula, `~nafld` in the above case.
+ Then the remaining formulas are each processed in turn.
+ * The optional `statedata` argument specifies a data frame whose column
+  names can also be used in the model formulas.
+ This data frame must contain a column `state` listing the valid states 
+ (not necessarily in order), other columns provide a convenient
+ shorthand for more complex formulas. In the above M1 indicates one or
+ more comorbidities and M2 two or more.
+ * A state can be denoted by its number, its name as a character
+ string, the state name without quotes (if it is a valid R variable 
+ name), or as a pseudo function using one of the statedata column names. 
+ * A state of 0 is shorthand for all of the states.
+ * Values right of the rightmost / are treated as options. (A / inside of
+   parenthesis is ignored however.)
+  Legal options are common, shared, and allhaz. 
+  Multiple options are separated by '+', e.g., `/common + shared`.
+ * The processing first expands the left hand side into all its implied pairs.
+ The `M1(1):M1(1)` phrase for instance expands into 3 times 3 = 9 transitions.
+ Any created transitions that do not appear in the data are then removed,
+ leaving in this case 3 of the 9. The removal step is skipped if the line
+ contains an `allhaz` option. 
+ * Finally the right hand side is
+  applied to each of the selected transitions' formulas, using the same
+ logic as the update.formula function.
+
+Each formula in the list is first scanned by the R parser, any that do not
+succeed will generate an error before our routine even sees them. For example,
+we cannot specify the options as a comma separated list, 
+	e.g., `\common, shared`,
+nor group two states together without explicit use of c(), e.g., 
+	`("0mc", "1MC)`. 
+Survival is a recommended package, and messing with base R functionality is 
+considered to be out of scope.
+
+It the above, the `cmap` (coefficient mapping) matrix starts out with the 
+nafld row set to unique integers and the remainder 0, and smap as 1:10.
+It is an interesting exercise (left for the reader) to walk through the 
+formulas one by one, adding values and equating others to create the final
+form.  Replacement of all the working values with sequential integers is a
+final step in the internal code.
+
+The `allhaz` option is experimental. We currently have encountered no examples 
+of a model where a particular state1:state2 transition that does not appear 
+in the data should nevertheless be included in the model fit.
+We would be interested in hearing of any such case.
+Until then use `allhaz` at your own risk: both invalid solutions and
+outright failure are possible.
 
 # Shared proportional hazards
 
@@ -373,37 +502,39 @@ We will separate this into three cases: "common endpoint" will be pairs
 of transitions such as A:C and B:C that lead to a common state, "disjoint"
 a pair like A:C and B:D, and "common origin" A:B and A:C.
 
+
 ## Common endpoint
 
 This has been by far the most prevalent example in our work.
-As an example, we might assume that the 4 transitions from comorbidity to death,
-in the NAFLD data, have the same shape but a different scale.
+As an example, we might assume that the 4 hazard functions from comorbidity 
+to death, in the NAFLD data, have the same shape but a different scale.
 That is
 
 $$
-\begin{align}
-  \lambda_{1d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_1)\exp(X\beta_{.8}) 
-      \label{nshare1}\\
-  \lambda_{2d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_2)\exp(X\beta_{.9}) 
-       \label{nshare2} \\
-  \lambda_{3d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_3)\exp(X\beta_{.10}) 
-     \label{nshar3}\\
-\end{align}
-$$
+\begin{aligned}
+  \lambda_{1d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_1)\exp(X\beta_{,8}) 
+      \\
+  \lambda_{2d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_2)\exp(X\beta_{,9}) 
+       \\
+  \lambda_{3d}(t,x) &= \lambda_{0d}(t) \exp(\gamma_3)\exp(X\beta_{,10}) 
+     \\
+\end{aligned}
+$${#eq-gamma}
 
-where $\lambda_{kd}$ is the hazard for $k$ comorbidities to death, and we
+where $\lambda_{kd}$ is the hazard for k comorbidities to death, and we
 have selected the appropriate column of the coefficient matrix $\beta$.
-(For both `nfit1` and `nfit2` the matrix form has has 10 columns,
+(For both `nfit1` and `nfit2` the matrix form has 10 columns,
 1 per transition, with the last 4 being the transitions to death.)
 
 Here is sample code to fit this model, retaining the shared coefficients for
-mc:mc transition used in `nfit2`.  Behind the scenes, the code bundles the
+mc:mc transitions used in `nfit2`.  Behind the scenes, the code bundles the
 $\gamma$ and $\beta$ coefficients together, in order to jointly estimate
-both of them using the `agreg.fit` routine.
+both of them using the underlying coxph code (agreg.fit routine in this case).
 We take advantage of the use of "1" as the representation of an
 intercept in the formula modeling language of R,
 along with the fact that the basline hazard can be thought of
-as the "intercept" term of a MSH model, to create a compact notation.
+as the "intercept" term of a MSH model.
+That is, $\lambda_{0d}(t) \exp(\gamma_3)= \exp(\beta_{0d}(t)\gamma_3)$.
 Our call has only one more line than `nfit2`.
 
 ```{r nfit3}
@@ -417,18 +548,20 @@ print(nfit3, digits=2)
 
 Since the current state of each observation is a factor variable `cstate`,
 the default coding for factors in R does exactly what we wished.
-We see that after adjustment for sex and NAFLD status, those with 3
-comorbidities have a higher death rate than 0mc, which is not a surprise, but
-also that 1mc appears to be lower than 0mc.  More on that will be discussed
-further below. 
+The coxph code recognizes that the 3 cstate coefficients are attached to
+transitions and not to subjects/covariates, and has marked them with an
+asterisk.
+In equations @eq-gamma these appear as $\gamma$ coefficients rather than
+$\beta$, a distinction that is critical 
+when creating predicted curves.
 
-One aspect of the printout which is potentially misleading is that all 3
+One aspect of the printout which is potentially annoying is that all 3
 cstate coefficients appear for all 4 transitions.
 However, for the 1:5 transition (0mc:death) the three 0/1 dummy variables
 `cstate1mc`, `cstate2mc` and `cstate3mc` will all be 0. The
 coefficients that appear in the 1:5 printout above will never be used. 
 For the 2:5 transition only `cstate1mc` is non-zero so the 
-`cstate2mc` and `cstate3mc` coefficients are redundant, with
+`cstate2mc` and `cstate3mc` coefficients are unused, with
 similar comments for the 3:5 and 4:5 transtions.
 We can fit an equivalent model with somewhat simpler printout by creating
 a single 0/1 dummy variable which is 0 only for the 0mc state.
@@ -460,123 +593,587 @@ round(coef(nfit3c, matrix=TRUE), 2)
 all.equal(nfit3c$loglik, nfit3$loglik)
 ```
 
+When there is a `shared` option, the underlying code creates dummy variables
+for the $\gamma$ coefficients on its own, giving them a ph(a:b) label
+where a:b is the reference transition. 
+
+\subsection{The baseline as an intercept}
 We stated earlier that the baseline hazard plays the role of an intercept, 
 and it does so in another way that is less often noticed.
 In a linear model, the intercept term makes a fit invariant to simple changes
 in the covariates, e.g., replace some covariate $x$ in model with $z= x+2$,
-and the predicted values $\hat y$ from the fit will remain unchanged,
- as do all of
-the non-intercept coefficients and their estimated standard errors.
-A much more common case is replacement of a 0/1 covariate with 1/0, e.g., 
-one fit coded 1=male and another 1=female. 
+and the intercept will change, but the predicted values $\hat y$ from the 
+fit will remain unchanged, as does the log-likelihood, all of
+the non-intercept coefficients, and their estimated standard errors.
+Similarly when two analysts code a dummy variable differently, e.g., 
+one used 0/1 = female/male and another 0/1 = male/female, the intercepts
+will change to accomodate.
 Compare the coefficients of the modified model below.  Nothing changes 
-*except* the ph(1:5) coefficients, and they shift by a constant.
+*except* the `notzero` coefficients, and they shift by different amounts.
 This means that we must be cautious about interpreting the absolute values
-of these coefficients, and perhaps even more so any p-values, just as would be
+of these coefficients, and even more so any p-values, just as would be
 the case for intercepts in a linear model.
 
 ```{r nfit3d}
 ndata$male23 <- ndata$male + 2  # code male as 2/3
+
 nfit3d <- coxph(list(Surv(age1, age2, event) ~ nafld + male23,
                     1:2 + 1:3 + 1:4 ~ nafld + male23 / common,
                     2:3 + 2:4 ~ nafld + male23/common,
-                    0:5 ~ nafld + male23/ shared),
+                    c(2,3,4):5 ~ notzero,
+                    0:5  ~ 1 / common), 
                data=ndata, id= id, istate= cstate)
+all.equal(nfit3$loglik, nfit3d$loglik)
 
-round(coef(nfit3c, matrix=TRUE), 2)
+round(rbind(coef(nfit3b), coef(nfit3d)), 3)
+```
+The overall logliklihood of the fit using a shifted male covariate is
+unchanged, as expected, as are all
+coefficents *except* the `notzero` terms,
+which are effectively per-transition intercepts.
 
-round(coef(nfit3d, matrix=TRUE), 2)
+To better understand this, look at an equivalent single transition model.
+The partial likelihood for the shared state is the same as that for a
+simple time to death model with cstate as a time dependent covariate.
+The two fits below replicate the multistate coefficients for transition 
+to death.
+
+```{r, ndeath}
+nfit4a <- coxph(Surv(age1, age2, event=="death") ~ cstate/(nafld + male),
+                ndata)
+nfit4b <- coxph(Surv(age1, age2, event=="death") ~ cstate/(nafld + male23),
+                ndata)
+tfun <- function(coef) {
+	# rearrange the coefficients
+	temp <- rbind(coef[4:7], coef[8:11], c(0, coef[1:3]))
+	dimnames(temp) <- list(c("nafld", "male", "gamma"),
+                           paste0(0:3, "mc:death"))
+    temp
+}
+round(tfun(coef(nfit4a)), 2)
+
+round(tfun(coef(nfit4b)), 2)
 ```
 
-However, just as in a linear model, this shift does not affect absolute 
-predictions.
-We point out the following about the predicted survival curves:
+Conside the partial likelihood term for nfit4b above, for a 
+death of observation $m$  at time $t$. Assume that observation was
+currently in stratum 2 (1mc), with $x_{i1}$ and $x_{i2}$ the nafld and
+male covariates, and $\lambda_d(t) = \exp(\beta_0(t))$ the common
+baseline hazard for death. Let $Y_ij(t)$ is 1 if observation $i$ is
+alive and in state $j$ at time $t$, B be the first 2 rows of 
+the coefficient matrix above for nfit4a, and $\gamma$ the third row.
+Then
+$$ \begin{aligned}
+ PL(t) &= \frac{e^{\beta_0(t) + \gamma_2 + x_{m1}B_{12} + x_{m2}B_{22}}}
+	     {\sum_{i=1}^n\sum_{j=1}^4 Y_{ij}(t)e^{\beta_0(t) + \gamma_j +
+			  x_{i1}B_{1j} + x_{i2}B_{2j}}} \\
+	   &=  \frac{e^{(\beta_0(t) - 2B_{21}) +
+                      (\gamma_2 + 2(B_{21} -B_{22})) + 
+		   x_{m1}B_{12} + (x_{m2}+2) B_{22}}}
+	     {\sum_{i=1}^n\sum_{j=1}^4 Y_{ij}(t)e^{\beta_0(t) - 2B_{21} + 
+			 (\gamma_j + 2 (B_{22} -B_{2j})) + 
+			 x_{i1}B_{1j} + (x_{i2}+2) B_{2j}}} \\
+	   &=  \frac{\gamma_2 + 2(B_{21} -B_{22}) + 
+		   x_{m1}B_{12} + (x_{m2}+2) B_{22}}
+	     {\sum_{i=1}^n\sum_{j=1}^4 Y_{ij}(t) 
+			 e^{(\gamma_j + 2 (B_{2j} -B_{22})) + 
+			 x_{i1}B_{1j} + (x_{i2}+2) B_{2j}}} \\
+ \end{aligned}
+$$
 
-1. A predicted curve needs to have a starting time, a starting state,
-   and the covariate values of the hypothetical subject.
-2. Covariates associated with the $\gamma$ coefficients are not a part
-   of newdata.  This is because those coefficients belong to the *state*, 
-   not to the covariates of the hypothetical subject.
+And to verify
+```{r, verify}
+B1 <- coef(nfit3b, matrix=TRUE)[,7:10]
+B2 <- coef(nfit3d, matrix=TRUE)[,7:10]
+delta <- 2*(B1[2,1] - B1[2,])
+rbind(observed= B2[3,], predicted = B1[3,] + delta)
+```
 
+Replacing the 0/1 indicator for male with 2/3, along with the constraint
+that $\gamma_1 =0$ (the standard R coding for factors) has simply 
+shifted the baseline.
+Since this is a 1 to 1 transform the
+underlying code will iterate to the same maximum log partial
+likelihood. The shared intercept
+(log baseline) decreases by 2 times the 1mc:death coefficient
+for male, which preserves the predicted absolute hazard for the 0mc:death 
+transition.  The other $\gamma$ coefficients adjust to match.
+Finally, in the last equation $\beta_0(t)$ can then be canceled out of the 
+numerator and denominator in the usual way, creating the standard partial
+likelihood without baseline terms.
 
-```{r pstate2}
+There are strong parallels to the coefficients of a linear model.
+
+1. Consider a linear model with predictor `group * x`
+where group is a factor, this model fits a separate line for each group.
+Statistical statements about the per group intercepts are meaningless, as their
+values are at the whim of any affine transformation of the covariate `x`.
+Likewise, any comparison of the $\gamma$ coefficients from our
+coxph model must be viewed with suspicion.
+2. In the linear model `y ~ group + x`, however; which has parallel lines 
+for the groups, a difference in per-group intercepts is interpretable;
+as it does not change between male and male23.
+The same holds for a MSH model
+where a set of transitions is specified to have both proporitional baseline 
+hazards and common coefficients. This has been a common case in our
+own analyses.
+3. In both cases, predicted values $\hat y$ are unaffected by the linear 
+transformation of a covariate.
+
+The relevant predicted values for a MSH coxph model are the absolute risks,
+which are obtained from the survfit function.
+Here is an example.
+
+```{r, fig-pstate2}
+#| fig-cap: >
+#|  Predicted probability in the 1mc and death states, for a
+#|  NAFLD (N+) and non-NAFLD (N-) with 0mc at age 50.
+#|
+dummy <- data.frame(nafld= 0:1, male=0)  # prediction for two subjects
 dummy$male23 <- dummy$male + 2
+pstate3b <- survfit(nfit3b, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
+plot(pstate3b[,c(2,5)], col=1:2, lty=c(1,1,2,2),  lwd=2,
+     xlab="Age", ylab= "Probability in state")
+legend(60, .95, c("1mc, N+", "1mc, N-", "death, N+", "death, N-"),
+       col=2:1, lty=c(1,1,2,2), lwd=2, bty='n')
+```
+
+```{r, samesurv}
 pstate3c <- survfit(nfit3c, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
 pstate3d <- survfit(nfit3d, newdata=dummy, start.time=50, p0=c(1,0,0,0,0))
+all.equal(pstate3b$pstate, pstate3c$pstate)
 all.equal(pstate3c$pstate, pstate3d$pstate)
 ```
+* A predicted curve needs to have a starting time (`start.time`), 
+  a starting state (`p0`), and the covariate values of the hypothetical 
+  subject(s) (`newdata`)
+* Covariates associated with the $\gamma$ coefficients are not specified as part
+   of newdata.  This is because those coefficients belong to the *state*, 
+   not to the covariates of a hypothetical subject.
+   (The newdata data frame can contain unused/unneeded variables of course,
+   just as `data=` can.)
 
-The survfit routine recognizes $\gamma$ coefficients in the model by their 
-special variable name `ph(1:5)`. 
-(I have little doubt that someone, somewhere will eventually create a variable 
-name enough like this to fool my code, and then post it as a bug.)
-For probability in state curves based on model `nfit3b` a bit more is
-needed: the variable `notzero` looks, to the survfit code, no different
-than any other; the routine needs the user's help to identify that this 
-variable is associated with $\gamma$ rather than $\beta$ terms.
-At this time, the method is to add `notzero` to the dummy data set
-with a value of NA. From a user interface perspective simply leaving
-`notzero` out of the dummy data set would be cleaner, but the
-`model.matrix` routine from base R, which I depend on, is unhappy if a
-variable found in the model formula is missing from newdata. I don't yet have
-a way to work around that.
-
-To do: example using nfit3b, once I have the NA code debugged.
-To do: add the PBC example.
-
-## Risk sets
-
-One aspect of this that we have not mentioned is that with a set of transitions 
-A:D + B:D + C:D to a common final state, the risk sets also make sense.
-Since no subject can be two places at once (in two states at the same time),
-the risk set for the shared hazard at time $t$ = (in state A at $t$) 
-+ (in state B at $t$) + (in state C at $t$) will have no duplicate subjects.
-The Cox partial likelihood term for an event at $t$ will thus have a proper
-denominator, i.e., a weighted sum over all those at risk, where
-$\exp(X\hat \beta)$ are the risk weights.
-This identity of risk sets is what makes it particularly easy to jointly
-estimate $\gamma$ and $\beta$.
-
-## Shared hazards, common starting state
-
-This is the case where a pair of transitions A:B and A:C are considered to have
-a common hazard shape.  At this point:
-
-* We have not encountered any examples where such an assumption makes
-    biological sense.  Without a concrete example, it has not been possible
-    to reason out what the software *should* do in this case.
-* The current code will create risk sets with multiple copies of the
-    same subject. We are not at all sure that this makes sense, in fact
-    we rather doubt it. (Exception, no duplicates are created if A:B and A:C 
-    have common coefficients for all variables.)
-
-
-If any reader has such a use case we would be delighted to hear of it.
 
 ## Shared hazard, disjoint pairs
 
 The second subcase is a shared baseline hazard for a
 transition pair like A:B and C:D. 
-In general, it may be hard to think of situations where we would be willing
-to assume that these two transitions, to two disparate endpoints B and D,
-would have hazards of the same shape.
-We have encountered one example, however, which has motivated the details
-in our code.  It can be
-seen as an extension of the PBC example.
+This can arise when the states are the combination of two processes.
+A motivating example has been the Mayo Clinic Study of Aging.
+Consider the time dependent CMC variable, a count of seven cardio-metabolic
+conditions.
+It has an effect on all three transition rates as shown below, increasing
+the rate of dementia, and of death with or without prior dementia.
 
-To do: This is not yet reliably working in our code.
+```{r, mcsa2}
+mfit1 <- coxph(Surv2(age, dstate) ~ male + any.e4 + cmc, mcsa,
+               id=ptnum)
+mfit1
+
+# Aalen-Johansen curves for the three states.
+demsurv <- survfit(Surv2(age, dstate) ~1, mcsa, id=ptnum,
+                   p0=c(1,0,0), start.time=60)
+print(demsurv, rmean=100, digits=2)
+```
+
+The Aalen-Johansen fit reminds us that the expected sojourn time (
+(or RMTS= restricted mean time in state or rmean) in
+the dementia state is short: a non-demented subject at age 60 has an
+expected total time in dementia, up to age 100, of only a year.
+(Foonote: starting 60 and ending at 100, the sojourn times
+add to 40 years -- everyone has to be somewhere).
+
+To create predicted curves for this time-dependent variable we will create
+a model using both CMC and cognition as co-states.
+For the example below we will use `floor(cmc/2)` so as to have only
+4 categories, this is done only to make the printouts more compact.
+The fit below is done with collapsed states, CMC is still highly significant.
+The state space is shown in @fig-mcsa1.
+
+```{r, mcsa3}
+mcsa$cmc2 <- floor(mcsa$cmc /2)
+mfit2 <- coxph(Surv2(age, dstate) ~ male + any.e4 + cmc2, mcsa,
+               id=ptnum)
+mfit2
+```
+
+```{r fig-mcsa1, echo=FALSE}
+#| fig-cap: State space for the MCSA data, using both cognitive state and CMC groups. 
+mstate <- c("ND", "dementia", "death")
+mmat1 <- matrix(0, 3, 3, dimnames=list(from=mstate, to=mstate))
+mmat1[1,2] <- mmat1[1,3] <- mmat1[2,3] <- 1
+# two figures is too many
+#opar <- par(mfrow=c(1,2), mar=c(1,1,1,1))
+#statefig(cbind(1,2), mmat1)
+
+# Create states based on cognition +  most recent CMC
+mcsa$cmc2 <- floor(mcsa$cmc/2)
+temp1 <- with(mcsa, lvcf(ptnum, cmc2))
+temp2 <- with(mcsa, ifelse(dstate == "ND", 10+ temp1,
+                           ifelse(dstate == "dementia", 20+ temp1, 
+                                  as.numeric(dstate))))
+mcsa$cstate <- factor(temp2, c(1, 10:13, 20:23, 4),
+                      c("censor", paste0("N", 0:3), paste0("D", 0:3), "death"))
+
+ccheck <- survcheck(Surv2(age, cstate) ~1, mcsa, id=ptnum)
+ccheck$transitions
+
+temp <- cbind(0, ccheck$transitions[1:9, 1:8])
+temp <- ifelse(temp>0, 1, 0)
+sname9 <- c(paste("ND", c("0-1", "2-3", "4-5", "6-7"), sep='\n'),
+            paste("dem", c("0-1", "2-3", "4-5", "6-7"), sep='\n'), "death")
+dimnames(temp) <- list(sname9, sname9)
+temp[1,3] <- temp[2,4] <- .6
+opar <- par(mar=c(1,1,1,1))
+statefig(rbind(4, 4,1), temp, acol=rep(c("black", "gray"), c(15,8)),
+    alty = c(1,2,1,2,1, 1,2,1,1, 2,1,1, 2,1,1, rep(1,8)))
+par(opar)
+```
+
+In this data a diagnosis of "alive" is almost entirely a final status 
+obtained from electronic sources; in such a case CMC is not available 
+and will be NA.
+But there are also a small handful of office visits where cognitive state is
+missing. (Real data always has exceptions.)
+A check shows that the prior state in all 17 such instances 
+was non-demented (ND).
+
+Properly creating the data set is a key step, perhaps the key step, in a
+multistate analyis. In early drafts of this vignette the "special cases"
+line found below was missing, with a result that cmc2 was not recognized
+as being associated
+with the baseline hazard in the MSH fit `mfit3a`
+,
+i.e., as a $\gamma$ coefficient, identified on the printout with an asterisk.
+Tracking down the reason for the missing asterisk required some sleuthing.
+
+Formally, 
+a covariate/coefficient pair is recognized by the code as such a coefficient,
+attached to some transition j:k that is included in a shared baseline,
+if (and only if) the relevant portion of the linear predictor is a constant
+for all observations at risk of that j:k transition, for all j:k pairs in that
+shared baseline.
+This sounds fussy, but is exactly the case where a $z_{jk} \gamma_{jk}$ term,
+attached to the $j:k$ transition,
+may be substituted for an $x_i\beta$ term, attached to observation $i$,
+in the computation of the overall partial likelihood.
+That is, this the case where
+we can think of an effect as belonging to a transition rather than to an
+subject.
+
+
+```{r, mcsa3b, echo=FALSE}
+# For a censored cognitive state in the middle of FU, tabulate the
+#  prior state.  Result: the prior visit was always ND, if this visit is NA
+index <- which(mcsa$dstate=="censor" & duplicated(mcsa$ptnum, fromLast=TRUE))
+length(index)
+table2(before= mcsa$dstate[index-1])
+
+# Create states based on cognition +  most recent CMC
+temp1 <- with(mcsa, lvcf(ptnum, cmc2))
+temp2 <- with(mcsa, ifelse(dstate == "ND", 10+ temp1,
+                           ifelse(dstate == "dementia", 20+ temp1, 
+                                  as.numeric(dstate))))
+temp2[index] <- 10+ temp1[index]  # the special cases
+stemp <- c("01", "23", "45", "67")
+mcsa$cstate <- factor(temp2, c(1, 10:13, 20:23, 4),
+                  c("censor", paste0("ND", stemp), paste0("dem", stemp), 
+                    "death"))
+ccheck <- survcheck(Surv2(age, cstate) ~1, mcsa, id=ptnum)
+ccheck$transitions
+
+# check consistency of cmc2 and cstate, they should agree
+with(mcsa, table(cmc2, cstate))
+```
+
+* Dashed lines in Figure @fig-mcsa1 represent jumps of two categories,
+  either in CMC state, e.g., ND01:ND45, or both CMC and cognition,
+  e.g. ND01:dem23. These are the transtions that require more care in the
+  modeling.
+* However, there are relatively few of them. Only about
+ `r {zz <-ccheck$transitions[1:3, 1:3]; round(100*(1- sum(diag(zz))/sum(zz)))}`
+  percent of the within ND transtions are a jump of 2 categories;
+  only about
+ `r {zz <-ccheck$transitions[1:3, 4:7]; round(100*(1- sum(diag(zz))/sum(zz)))}`
+ percent of the ND:dem changes also have a CMC change.
+* There are very few CMC transitions within the dementia state, consistent with
+ the short sojourn time in that state.
+
+```{r, echo=FALSE}
+# some numbers for the text below
+dtemp <- survfit(Surv2(age, cstate) ~ 1, mcsa, id=ptnum)
+ii <- which(dtemp$time==101)
+nr101 <- dtemp$n.risk[ii,]
+tran101 <- dtemp$n.transition[ii,]
+
+# pull out those at risk for an N:D transtions at age 101
+tdata <- fromtimeline(Surv2(age, cstate) ~., mcsa, id=ptnum)
+atrisk <- subset(tdata, (age1<101 & age2 >= 101) & 
+	                 istate %in% c("ND01", "ND23", "ND45", "ND67"),
+					 c(ptnum, male, any.e4, cmc2, istate, age1, age2, cstate))
+atrisk$event <- (atrisk$cstate!= 'censor' & atrisk$age2==101)
+atrisk <- atrisk[order(atrisk$istate, atrisk$event),]
+atrisk$eta <- with(atrisk, male*mfit2$coef[1] + any.e4*mfit2$coef[2] +
+	cmc2 * mfit2$coef[3])
+d <- sum(exp(atrisk$eta))
+dprime <- sum(exp(rep(atrisk$eta, rep(c(2,2,2,1), nr101[1:4]))))
+```
+
+Start with a multistate model that is simple to specify, given below.
+We first create a data set "state2" to allow for shorthand formulae.
+ `Z(1):Z(2)` expands to all 6 of the 4*16 possible ND to dementia transitions
+that were actually observed, as found in `ccheck$transitions` above,
+`Z(1):death` to the four non-demented to death transitions, and
+`Z(2):death` to the four dementia to death transitions.
+
+```{r, mcsafit2}
+state2 <- data.frame(state= levels(mcsa$cstate)[-1],
+	Z= rep(1:3, c(4,4,1)))   # the name 'Z' is entirely arbitrary
+state2
+
+mfit3a <- coxph(list(Surv2(age, cstate) ~1,
+	                Z(1):Z(2) ~ male + any.e4 + cmc2 +1 /common,
+					Z(1):death ~ male + any.e4 + cmc2 +1 /common,
+					Z(2):death ~ male + any.e4 + cmc2 +1 /common),
+	           data= mcsa, id= ptnum, statedata= state2)
+all.equal(unname(coef(mfit2)), unname(coef(mfit3a)))
+all.equal(mfit2$loglik, mfit3a$loglik)
+
+mfit3a$cmap
+```
+This multistate data set and fit has exactly the same coefficients and
+log-likelihood as the simpler fit `mfit2`.
+To better understand why, look
+at one of the risk sets that arises during this computation.
+At age 101 there 35 non-demented and 10 demented subjects at risk, 
+subdivided as (`r nr101[1:4]`) (`r nr101[5:8]`). 
+There is a single ND1:dem1 event and 2 deaths.
+Let $\eta_1, \ldots, \eta_{35}$ be the linear predictors for those at risk
+for a 1:2 transition, and wlog assume that the event is observation 28, i.e.,
+that we have ordered the rows by event within initial state .
+
+The partial likelihood at this time point for the overall ND:dem transition will
+be the risk score of the event that occured, divided by the weighted number
+of those at risk for a Z(1):Z(2) transition, i.e., all those at risk for
+dementia.
+That is
+$$ 
+ \frac{e^{\eta_{28} + \gamma}} {
+	\sum_{i=1}^5 e^{\eta_i} + \sum_{i=6}^{28}  e^{\eta_i + \gamma} +
+	  \sum_{i=29}^{32}  e^\eta_i + 2\gamma} + 
+	  \sum_{i=33}^{35}  e^{eta_i + 3\gamma}} 
+	      = \approx 1.3/55.8
+ \end{aligned}
+$$
+The final value  uses coefficients from `mfit3a` above.
+This is identical to the partial likelihood term at this time point for
+the 3 state model `mfit2`. 
+Since they have exactly the same risk sets and events, the two models iterate
+to the same result, with the same partial likelihood.
+
+The coefficient map `mfit3a$cmap` for the fit has columns for all 23 
+transitions.
+A within ND transition such as ND01:ND23 (the 1:2 column) had no covariates
+specified in this model and so will be a column of zeros.
+Transitions with shared coefficients such as 1:5 and 2:6 have identical columns
+in cmap.
+
+```{r}
+mfit3a$smap
+```
+
+The shared baseline hazard at this time point for ND to dementia is the total
+number of observed ND to dementia transitions, 1, divided by the total expected
+for all the subjects at risk. Under the assumption of a shared baseline for
+ND01:dem01 and ND01:dem23, each of the 5 ND01 subjects will contribute
+$\exp(\eta_i) + \exp(\eta_i)$ to the denominator. The ND23 and ND45 subjects
+also each contribute 2 terms to the denominator, and the ND67 subjects one term.
+The resulting estimate of baseline hazard is
+$$
+ \begin{aligned} \frac{1} {
+	\sum_{i=1}^5 2e^{\eta_i} + \sum_{i=6}^{28}  2e^{\eta_i + \gamma}+
+	  \sum_{i=29}^{32}  2e^{\eta_i + 2\gamma} + 
+	  \sum_{i=33}^{35}  e^{\eta_i + 3\gamma}} 
+	      &= \lambda_0(101) \\ \approx 1/ 103.1
+\end{aligned}
+$$
+
+Observations 1-5 will each be credited with  $\lambda_0 \exp(\eta_i)$
+expected ND01:dem01 events and $\lambda_0 \exp(\eta_i)$ ND01:dem23 events,
+observations 6-28 with $\lambda_0 \exp(\eta_i + \gamma)$ ND23:dem23 events
+and $\lambda_0 \exp(\eta_i + \gamma)$ ND23:dem45 events, etc.
+Adding them all up, the total expected number of ND:dem transtitions 
+equals 1, the total number observed.
+The identity sum(observed - expected), at each time point,
+is a feature of the Cox model, i.e., the martingale residuals sum to zero.
+These hazard are placed into the 17 by 17 $A(t)$ matrix used for 
+computing $p(t)$,
+$$
+p(t) = \prod_{s \le t} e^{A(s)}
+$$
+i.e., $\lambda_0$ for the [ND01, dem01] and [ND01, dem23] entries,
+$\lambda_0 \exp(\gamma)$ for the [ND23, dem23] and [ND23, dem45] entry, etc.
+
+The nondementia to death and dementia to death transitions have a separate
+computation of the same type, with their entries also inserted into the $A$
+matrix.  For ND to death, since each ND substate has 
+only a single possible transition, the denominator for the baseline hazard
+is the same as that for the partial likelihood.
+
+If we step back and look at this with a broader lens, 
+there are clear problems with the above assumption of equal baseline
+hazards, e.g., the observed number of ND01:dem23
+transitions was only 13 versus 354 ND01:dem01; these two transition
+rates are clearly not the same. 
+Estimates of $p(t)$ that are based on the equality assumption will for instance 
+underestimate occupancy probability of the dem01 state, and overestimate
+dem23 occupancy, the reason being that each time an ND01:dem01 event occurs,
+the same increment will be added to the dem01 and dem23 states.
+One might argue that ths is not a serious problem if our goal is the overall
+probability of dementia, as the sum should still be approximately correct.
+However, higher CMC states have a higher death rate, so the resulting estimate 
+of $p_9(t)$, the fraction in the death state, will also be biased upward.
+
+An alternate fit is to specify a shared baseline only for the four ND:dem 
+transitions that are not a double jump, as below.
+
+```{r, mfit3b}
+mfit3b <- coxph(list(Surv2(age, cstate) ~1,
+	                Z(1):Z(2) ~ male + any.e4 + cmc2/common,
+                    ND01:dem01 + ND23:dem23 + ND45:dem45 + ND67:dem67 ~
+                        1 /common,
+					Z(1):death ~ male + any.e4 + cmc2 +1 /common,
+					Z(2):death ~ male + any.e4 + cmc2 +1 /common),
+	           data= mcsa, id= ptnum, statedata= state2)
+mfit3b$smap
+all.equal(coef(mfit3a), coef(mfit3b))
+round(2* c(diff(mfit3a$loglik), diff(mfit3b$loglik)), 2)
+```
+
+The log-likelihoods and coefficients are no longer identical, though nearly
+so. The smap component shows that we have successfully created the shared
+hazards that we targeted. 
+How do the predicted estimates of probability in state compare?
+@fig-msurv3a shows the predicted probability of being in each of
+the four dementia states over time for a particular subject.
+Under both, a transtion to dem01 is not possible, so that probability stays at
+zero.
+For mfit3a, which posits that jump transitions have the same probabilty,
+the predicted probabilities for dem23, dem45, and dem67 are much higher than
+for mfit3b, as we predicted they would be, while that for dem01 is
+seriously attenuated.
+
+```{r, fig-msurv3a}
+#| fig-cap: >
+#|  Predicted probability of being in the four dementia substates, for an
+#|   65 year old e4 positive female.  Solid= predictions from mfit3b, 
+#|   dashed mfit3a
+dummy <- data.frame(male=0, any.e4=1) # an e4 positive female
+p0 = c(0,1,0,0, 0,0,0,0, 0)       # who starts in the ND23 state
+msurv3a <- survfit(mfit3a, newdata=dummy, p0= p0, start.time=65)
+msurv3b <- survfit(mfit3b, newdata=dummy, p0= p0, start.time=65)
+plot(msurv3b[,5:8], lwd=2, col=1:5, xmax=100, xlab="Age", ylab="P(state)")
+lines(msurv3a[,5:8], xmax=100, lwd=2, col=1:5, lty=2)
+legend("topleft", c("dem01", "dem23", "dem45", "dem67"), lwd=2, col=1:4,
+       bty='n')
+```
+
+
+What is now the fate of the three double jump transitions to dementia,
+Nd01:dem23, ND23:dem45 and ND45:dem67?
+Each of these is now a separate stratum in the fit, with it's own baseline.
+Since all of the observations at risk for an ND01:dem23 event have 
+the same CMC level, observed events in this strata make no contribution to 
+estimation of the hazard ratio for CMC. There are only a few such events so
+the loss in efficiency for for the CMC hazard ratio is tiny.
+These transitions do contribute to the estimate of absolute risk of dementia,
+however.
+ 
+
+```{r, fig-msurv3b, echo=FALSE}
+#| fig-cap: >
+#|  Predicted survival in the ND (sum of ND01, ND23, ND43 and ND67 states),
+#|  the dementia, and death states, for msurv3b (solid) and msurv3a (dashed)
+
+# the next 4 lines are a hack, which will be replaced by an updated version
+#  of aggregate.survfit (some day)
+z <- factor(c(1,1,1,1,2,2,2,2,3))  # ND, dementia, death
+tmat <- model.matrix(~ z-1)
+temp1 <- msurv3a
+temp1$pstate <- temp1$pstate[,1,]%*% tmat
+
+# the fact that plot.survfit works at all on a bastardized survfit object
+#  (temp1) is a bit of a surprise. But there is stray something at age 66, so
+#  use xlim to cut it off
+plot(temp1[,1:3], xlim=c(67,100), col=1:3, lwd=2, lty=2)
+
+temp2 <- msurv3b
+temp2$pstate <- temp2$pstate[,1,] %*% tmat
+lines(temp2[,1:3], xlim=c(67,100), col=1:3, lwd=2)
+
+# summary doesn't work, however
+index <- max(which(temp2$time <=90))
+stemp <- c(temp1$pstate[index, 3], temp2$pstate[index,3])
+```
+@fig-msurv3b shows the collapsed curves for the two models, and the
+probability of death is nearly the same. 
+Even though the hazard rate for dementia:death rises with CMC, with a hazard
+ratio of about 1.6 for each 1 unit increase in cmc2, the total amount of time in
+the dementia state is short. 
+Changing it from "short" to "even shorter" turns out to have only
+a small effect on 
+the estimated probability of death, from `r round(100*stemp[2],1)`% to
+`r round(100*stemp[1],1)`% to at age 90.
+
+In a multistate model, the hazard ratios and the absolute risk provide 
+complimentary into the model, both are important and neither is sufficient.
+This has been been reinforced for us in multiple analyses.
+
+
+## Shared hazards, common starting state
+
+This is the case where a pair of transitions A:B and A:C are considered to have
+a common baseline hazard. 
+
+* In the case considered above for the dementia data, where ND01:dem01 and 
+  ND01:dem23 were were declared to have the identical hazard, 
+  *and* shared the exact same set of covariates and coefficients,
+  we were able to think of the set of shared 
+  transitions, jointly, as "transtion to dementia", leading to a defensible
+  partial likelihood and hazard ratio estimates.
+* If A:B and A:C are set up to have different covariates, different 
+  coefficients for the same covariates, or proportional hazards with a scaling
+  coefficient $\gamma$, then creation of a partial likelihood is more
+  challenging. That is, for some subject
+  $i$ currently in state A and thus at risk for both transitions, does their
+  observation in the denominator of the partial likelihood contain one
+  set of covariates or the other, the A:B or A:C coefficients, 
+  $\gamma_0$ or $\gamma_1$?
+  One approach is to add them in twice, once with wearing the appropriate 
+  garb for an A:B transition, once dressed for A:C.
+* Double entry is, in fact what the coxph code will current do in this case.
+  However, we are uncomfortable with a "risk set" that has multiple copies of
+  the same observation, and are not sure what to make of the "MLE" solution that
+  ensues.  Nor are we aware of any relevant theory. Caveat emptor.
+* More importantly, we have not encountered any examples where such the
+  proportionality assumption for an A:B + A:C pair of hazards makes
+    biological sense.  Without a concrete example, it has not been possible
+    to reason out what the software *should* do in this case.
+
+If any reader has such a use case we would be delighted to hear of it.
 
 # Identical hazards
 
 Identical hazards are a problem child. The issue is that such models will
 be at the mercy of how covariates are coded. 
 As a simple case, consider the NAFLD data, and assume that the transitions to
-death have an identical hazard rather than a proportional one. 
+death are declared to have an identical hazard rather than a proportional one. 
 It turns out that 
 the impact of changing the coding of male sex from 0/1 to 2/3 is profound,
 with a different log-likelihood and multiple coefficient changes.
 
 ```{r nfitid}
+ndata$male23 <- ndata$male + 2
 nfit4a <- coxph(list(Surv(age1, age2, event) ~ nafld + male, 
                      1:2 + 1:3 + 1:4 ~ nafld + male/common, 
                      2:3 + 2:4 ~ nafld + male/common, 
@@ -597,20 +1194,23 @@ plot(coef(nfit4a), coef(nfit4b), xlab="Coefficients, model with male as 0/1",
 abline(0,1)
 ```
 
-Many discussions mention a "common hazard function" as a modeling idea, but
+Paper sometimes mention a assumption of "common hazards",  but
 few have followed through on the consequences of assuming that $\gamma =1$ 
-uniformly.  
+uniformly.
+An analogy is a linear model `y ~ group + group:x` which attempts to have
+a common intercept but diffrent slopes.
+An shift of the x covariate leads to a completly
+different model and log-likelihood. 
+
 If we also force common coefficients for all the covariates then the problem
-goes away, but that becomes, in essence, a single transition model 
-of "either outcome".
+goes away, but that becomes, in essence, a single transition model with
+"either outcome" as the event.
 
-Speculation:
 
-* The same sort of confusions occur in linear models with regression 
-   through the origin.  I don't know if that analogy is helpful, however.
-* I think that part of the problem above is that the overall death rate
-   for 3mc:death is substantially higher than 0mc:death, and so any other
-   variable that is out of balance will get recruited as an alias for the
-   missing $\gamma$ coefficient. NAFLD prevalence, for instance, is .89 for
-   the 0mc stratum and .56 for the 3mc stratum.
+# Conclusion
+Multistate hazard models with shared coefficients and/or shared hazard can
+be a useful analysis tool. 
+Correct usage requires thought, but thought should be a primary ingredient in 
+all modeling endeavors.
+
 
