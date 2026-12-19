@@ -960,10 +960,9 @@ That is
 $$ 
  \frac{e^{\eta_{28} + \gamma}} {
 	\sum_{i=1}^5 e^{\eta_i} + \sum_{i=6}^{28}  e^{\eta_i + \gamma} +
-	  \sum_{i=29}^{32}  e^\eta_i + 2\gamma} + 
+	  \sum_{i=29}^{32}  e^{\eta_i + 2\gamma} + 
 	  \sum_{i=33}^{35}  e^{eta_i + 3\gamma}} 
 	      = \approx 1.3/55.8
- \end{aligned}
 $$
 The final value  uses coefficients from `mfit3a` above.
 This is identical to the partial likelihood term at this time point for
