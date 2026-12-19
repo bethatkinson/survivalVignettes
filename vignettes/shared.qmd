@@ -42,9 +42,9 @@ table2 <- function(...) table(..., useNA="ifany")
 # Background
 
 A multi-state hazards (MSH) model fit using the `coxph` function allow 
-us to jointly model transtions between multiple states.
+us to jointly model transitions between multiple states.
 By default, the `coxph` fit will have a separate baseline hazard for each
-transition and separate coefficients for each transtion.
+transition and separate coefficients for each transition.
 Consider for instance a simple model with 3 states of entry/illness/death, a
 data set where the three transitions of health:illness,
 health:death and illness:death are observed, and 4 covariates x1, x2, x3, x4.
@@ -62,7 +62,7 @@ There is a richer palette of choices than this available, however. For instance
    specified subset of transitions
  * One or more transitions may share a common or proportional baseline hazard.
  
-We have found this capabilty to be useful in real analyses, but it also entails
+We have found this capability to be useful in real analyses, but it also entails
 some more subtle aspects.
 For any given pair of transitions a:b and c:d there are 6 different choices
 to organize the coefficients and  baseline hazards,
@@ -139,7 +139,7 @@ scount <- table(ndata$cstate) # used in text later
 
 Below is the table of observed transitions in the data set.
 Biologically, a direct transition from $k$ to $k+2$ of the comorbidities 
-should not occur; e.g., no one aquires both hypertension and diabetes on
+should not occur; e.g., no one acquires both hypertension and diabetes on
 the exact same second of the exact same day.
 We observe 4 such transitions, however, because our observation of any subject 
 is intermittent.
@@ -194,7 +194,7 @@ set found in the `pbcseq` data set.  This contains information on 312
 subjects who were enrolled in a clinical trial, and have repeated measurements
 of liver function.
 Primary biliary cholangitis is an inflammatory disease, thought to be of
-auto-immune origin, characterized by a slow but inexhortable loss of the small
+auto-immune origin, characterized by a slow but inexorable loss of the small
 bile ducts in the liver. As scar replaces functional tissue, 
 bilirubin and other markers of
 liver compromise rise slowly over time, then steeply once the liver's
@@ -207,7 +207,7 @@ The states in this example have been created by categorization of the continuous
 bilirubin variable into 3 groups. 
 Code to create the data and the resulting transition table are shown below.
 We have decided not to use any laboratory values with 7 days of death, to avoid
-the acute hyperbilirubemia that can occur during final multi-organ failure.
+the acute hyperbilirubinemia that can occur during final multi-organ failure.
 Many of the reverse transitions (dotted lines in the state space figure) 
 will be subjects whose measured bilirubin is currently near one of the 
 cut points. There are very few 'double' jumps,
@@ -275,7 +275,7 @@ This example uses the simplest cognitive
 measure of non-demented, demented, death, with age, male sex, and CMC as
 predictors. The cardio-metabolic conditions (CMC) variable is a count of
 the presence or history of seven conditions:  hypertension, hyperlipidemia, 
-cardiac arrhythmias, coronary artery disease, congestive heart failure, 
+cardiac arrhythmia, coronary artery disease, congestive heart failure, 
 diabetes mellitus, and stroke.
 A simpler analysis uses the 3 state model of ND/dementia/death, a more complex
 model will subdivide the ND and dementia states by CMC status.
@@ -288,7 +288,7 @@ model will subdivide the ND and dementia states by CMC status.
 The MSH model fit by coxph is based on observed events, i.e., there is a
 term in the likelihood for each transition.
 An underlying assumption of the model is that for each subject, over the
-time window of their observation, we observe all of their transtions.
+time window of their observation, we observe all of their transitions.
 The default setup for coxph is thus to view the transitions table as a
 definitive source: every pair of states j, k for which a j:k transition
 was observed is a transition type that can occur.
@@ -337,8 +337,8 @@ print(nfit2, digits=1)
 ```
 
 When the model formula is a list of formulas, the first formula is the
-default for all transtions, while subsequent lines amend the formula for
-selected transtions.  Variables are added or removed in the same way
+default for all transitions, while subsequent lines amend the formula for
+selected transitions.  Variables are added or removed in the same way
 as `update.formula`.
 The `common` modifier signals common coefficients for the given variables
 across the specified transitions.
@@ -447,7 +447,7 @@ test$smap
 
  * Behind the scenes, the code maintains a separate formula for every 
    transition. Each of these
- is intitialized using the default formula, `~nafld` in the above case.
+ is initialized using the default formula, `~nafld` in the above case.
  Then the remaining formulas are each processed in turn.
  * The optional `statedata` argument specifies a data frame whose column
   names can also be used in the model formulas.
@@ -532,7 +532,7 @@ $\gamma$ and $\beta$ coefficients together, in order to jointly estimate
 both of them using the underlying coxph code (agreg.fit routine in this case).
 We take advantage of the use of "1" as the representation of an
 intercept in the formula modeling language of R,
-along with the fact that the basline hazard can be thought of
+along with the fact that the baseline hazard can be thought of
 as the "intercept" term of a MSH model.
 That is, $\lambda_{0d}(t) \exp(\gamma_3)= \exp(\beta_{0d}(t)\gamma_3)$.
 Our call has only one more line than `nfit2`.
@@ -562,7 +562,7 @@ However, for the 1:5 transition (0mc:death) the three 0/1 dummy variables
 coefficients that appear in the 1:5 printout above will never be used. 
 For the 2:5 transition only `cstate1mc` is non-zero so the 
 `cstate2mc` and `cstate3mc` coefficients are unused, with
-similar comments for the 3:5 and 4:5 transtions.
+similar comments for the 3:5 and 4:5 transitions.
 We can fit an equivalent model with somewhat simpler printout by creating
 a single 0/1 dummy variable which is 0 only for the 0mc state.
 
@@ -607,7 +607,7 @@ fit will remain unchanged, as does the log-likelihood, all of
 the non-intercept coefficients, and their estimated standard errors.
 Similarly when two analysts code a dummy variable differently, e.g., 
 one used 0/1 = female/male and another 0/1 = male/female, the intercepts
-will change to accomodate.
+will change to accommodate.
 Compare the coefficients of the modified model below.  Nothing changes 
 *except* the `notzero` coefficients, and they shift by different amounts.
 This means that we must be cautious about interpreting the absolute values
@@ -627,9 +627,9 @@ all.equal(nfit3$loglik, nfit3d$loglik)
 
 round(rbind(coef(nfit3b), coef(nfit3d)), 3)
 ```
-The overall logliklihood of the fit using a shifted male covariate is
+The overall loglikelihood of the fit using a shifted male covariate is
 unchanged, as expected, as are all
-coefficents *except* the `notzero` terms,
+coefficients *except* the `notzero` terms,
 which are effectively per-transition intercepts.
 
 To better understand this, look at an equivalent single transition model.
@@ -655,7 +655,7 @@ round(tfun(coef(nfit4a)), 2)
 round(tfun(coef(nfit4b)), 2)
 ```
 
-Conside the partial likelihood term for nfit4b above, for a 
+Consider the partial likelihood term for nfit4b above, for a 
 death of observation $m$  at time $t$. Assume that observation was
 currently in stratum 2 (1mc), with $x_{i1}$ and $x_{i2}$ the nafld and
 male covariates, and $\lambda_d(t) = \exp(\beta_0(t))$ the common
@@ -714,7 +714,7 @@ coxph model must be viewed with suspicion.
 for the groups, a difference in per-group intercepts is interpretable;
 as it does not change between male and male23.
 The same holds for a MSH model
-where a set of transitions is specified to have both proporitional baseline 
+where a set of transitions is specified to have both proportional baseline 
 hazards and common coefficients. This has been a common case in our
 own analyses.
 3. In both cases, predicted values $\hat y$ are unaffected by the linear 
@@ -780,7 +780,7 @@ The Aalen-Johansen fit reminds us that the expected sojourn time (
 (or RMTS= restricted mean time in state or rmean) in
 the dementia state is short: a non-demented subject at age 60 has an
 expected total time in dementia, up to age 100, of only a year.
-(Foonote: starting 60 and ending at 100, the sojourn times
+(Footnote: starting 60 and ending at 100, the sojourn times
 add to 40 years -- everyone has to be somewhere).
 
 To create predicted curves for this time-dependent variable we will create
@@ -839,7 +839,7 @@ A check shows that the prior state in all 17 such instances
 was non-demented (ND).
 
 Properly creating the data set is a key step, perhaps the key step, in a
-multistate analyis. In early drafts of this vignette the "special cases"
+multistate analysis. In early drafts of this vignette the "special cases"
 line found below was missing, with a result that cmc2 was not recognized
 as being associated
 with the baseline hazard in the MSH fit `mfit3a`
@@ -888,11 +888,11 @@ with(mcsa, table(cmc2, cstate))
 
 * Dashed lines in Figure @fig-mcsa1 represent jumps of two categories,
   either in CMC state, e.g., ND01:ND45, or both CMC and cognition,
-  e.g. ND01:dem23. These are the transtions that require more care in the
+  e.g. ND01:dem23. These are the transitions that require more care in the
   modeling.
 * However, there are relatively few of them. Only about
  `r {zz <-ccheck$transitions[1:3, 1:3]; round(100*(1- sum(diag(zz))/sum(zz)))}`
-  percent of the within ND transtions are a jump of 2 categories;
+  percent of the within ND transitions are a jump of 2 categories;
   only about
  `r {zz <-ccheck$transitions[1:3, 4:7]; round(100*(1- sum(diag(zz))/sum(zz)))}`
  percent of the ND:dem changes also have a CMC change.
@@ -906,7 +906,7 @@ ii <- which(dtemp$time==101)
 nr101 <- dtemp$n.risk[ii,]
 tran101 <- dtemp$n.transition[ii,]
 
-# pull out those at risk for an N:D transtions at age 101
+# pull out those at risk for an N:D transitions at age 101
 tdata <- fromtimeline(Surv2(age, cstate) ~., mcsa, id=ptnum)
 atrisk <- subset(tdata, (age1<101 & age2 >= 101) & 
 	                 istate %in% c("ND01", "ND23", "ND45", "ND67"),
@@ -953,7 +953,7 @@ for a 1:2 transition, and wlog assume that the event is observation 28, i.e.,
 that we have ordered the rows by event within initial state .
 
 The partial likelihood at this time point for the overall ND:dem transition will
-be the risk score of the event that occured, divided by the weighted number
+be the risk score of the event that occurred, divided by the weighted number
 of those at risk for a Z(1):Z(2) transition, i.e., all those at risk for
 dementia.
 That is
@@ -1002,7 +1002,7 @@ Observations 1-5 will each be credited with  $\lambda_0 \exp(\eta_i)$
 expected ND01:dem01 events and $\lambda_0 \exp(\eta_i)$ ND01:dem23 events,
 observations 6-28 with $\lambda_0 \exp(\eta_i + \gamma)$ ND23:dem23 events
 and $\lambda_0 \exp(\eta_i + \gamma)$ ND23:dem45 events, etc.
-Adding them all up, the total expected number of ND:dem transtitions 
+Adding them all up, the total expected number of ND:dem transitions 
 equals 1, the total number observed.
 The identity sum(observed - expected), at each time point,
 is a feature of the Cox model, i.e., the martingale residuals sum to zero.
@@ -1029,7 +1029,7 @@ Estimates of $p(t)$ that are based on the equality assumption will for instance
 underestimate occupancy probability of the dem01 state, and overestimate
 dem23 occupancy, the reason being that each time an ND01:dem01 event occurs,
 the same increment will be added to the dem01 and dem23 states.
-One might argue that ths is not a serious problem if our goal is the overall
+One might argue that this is not a serious problem if our goal is the overall
 probability of dementia, as the sum should still be approximately correct.
 However, higher CMC states have a higher death rate, so the resulting estimate 
 of $p_9(t)$, the fraction in the death state, will also be biased upward.
@@ -1056,9 +1056,9 @@ hazards that we targeted.
 How do the predicted estimates of probability in state compare?
 @fig-msurv3a shows the predicted probability of being in each of
 the four dementia states over time for a particular subject.
-Under both, a transtion to dem01 is not possible, so that probability stays at
+Under both, a transition to dem01 is not possible, so that probability stays at
 zero.
-For mfit3a, which posits that jump transitions have the same probabilty,
+For mfit3a, which posits that jump transitions have the same probability,
 the predicted probabilities for dem23, dem45, and dem67 are much higher than
 for mfit3b, as we predicted they would be, while that for dem01 is
 seriously attenuated.
@@ -1139,7 +1139,7 @@ a common baseline hazard.
   ND01:dem23 were were declared to have the identical hazard, 
   *and* shared the exact same set of covariates and coefficients,
   we were able to think of the set of shared 
-  transitions, jointly, as "transtion to dementia", leading to a defensible
+  transitions, jointly, as "transition to dementia", leading to a defensible
   partial likelihood and hazard ratio estimates.
 * If A:B and A:C are set up to have different covariates, different 
   coefficients for the same covariates, or proportional hazards with a scaling
@@ -1198,8 +1198,8 @@ Paper sometimes mention a assumption of "common hazards",  but
 few have followed through on the consequences of assuming that $\gamma =1$ 
 uniformly.
 An analogy is a linear model `y ~ group + group:x` which attempts to have
-a common intercept but diffrent slopes.
-An shift of the x covariate leads to a completly
+a common intercept but different slopes.
+An shift of the x covariate leads to a completely
 different model and log-likelihood. 
 
 If we also force common coefficients for all the covariates then the problem
