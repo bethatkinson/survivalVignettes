@@ -21,8 +21,8 @@ execute:
 
 ```{r setup, echo=FALSE}
 library(survival)
-if (packageVersion("survival") < "3.8.14")
-    stop("survival version 3.8.14 or greater is required")
+if (packageVersion("survival") < "3.8.15")
+    stop("survival version 3.8.15 or greater is required")
 library(knitr)
 library(splines)
 library(gt)
@@ -754,6 +754,7 @@ all.equal(pstate3c$pstate, pstate3d$pstate)
    just as `data=` can.)
 
 
+
 ## Shared hazard, disjoint pairs
 
 The second subcase is a shared baseline hazard for a
@@ -1094,38 +1095,35 @@ however.
 #|  Predicted survival in the ND (sum of ND01, ND23, ND43 and ND67 states),
 #|  the dementia, and death states, for msurv3b (solid) and msurv3a (dashed)
 
-# the next 4 lines are a hack, which will be replaced by an updated version
-#  of aggregate.survfit (some day)
-z <- factor(c(1,1,1,1,2,2,2,2,3))  # ND, dementia, death
-tmat <- model.matrix(~ z-1)
-temp1 <- msurv3a
-temp1$pstate <- temp1$pstate[,1,]%*% tmat
+collapse <- data.frame(cstate= factor(c(1,1,1,1,2,2,2,2,3), 1:3,
+                                     c("nondem", "dementia", "death")))
+# aggregate states 1-4 and 5-8, "collapsed state" in the df above
+asurv3a <- aggregate(msurv3a, ~cstate, data=collapse, margin="states")
+asurv3b <- aggregate(msurv3b, ~cstate, data=collapse, margin="states")
 
-# the fact that plot.survfit works at all on a bastardized survfit object
-#  (temp1) is a bit of a surprise. But there is stray something at age 66, so
-#  use xlim to cut it off
-plot(temp1[,1:3], xlim=c(67,100), col=1:3, lwd=2, lty=2)
-
-temp2 <- msurv3b
-temp2$pstate <- temp2$pstate[,1,] %*% tmat
-lines(temp2[,1:3], xlim=c(67,100), col=1:3, lwd=2)
+plot(asurv3a, xmax=100, col=c(1,3,2), lwd=1, lty=2)
+lines(asurv3b, xmax=100, col=c(1,3,2), lwd=1, lty=1)
+legend(65, .70, c("sum of ND states", "sum of dem states", "death"),
+       col=c(1,3,2), lwd=2, bty='n', lty=1, cex=.9)
 
 # summary doesn't work, however
-index <- max(which(temp2$time <=90))
-stemp <- c(temp1$pstate[index, 3], temp2$pstate[index,3])
+age90 <- rbind(summary(asurv3a, time=90)$pstate,
+               summary(asurv3b, time=90)$pstate)
+
 ```
 @fig-msurv3b shows the collapsed curves for the two models, and the
 probability of death is nearly the same. 
 Even though the hazard rate for dementia:death rises with CMC, with a hazard
-ratio of about 1.6 for each 1 unit increase in cmc2, the total amount of time in
-the dementia state is short. 
+ratio of about 1.6 for each 1 unit increase in cmc2, 
+we have seen that the total amount of time in the dementia state is short. 
 Changing it from "short" to "even shorter" turns out to have only
 a small effect on 
-the estimated probability of death, from `r round(100*stemp[2],1)`% to
-`r round(100*stemp[1],1)`% to at age 90.
+the estimated probability of death, from `r round(100*age90[2,3],1)`% to
+`r round(100*age90[1,3],1)`% to at age 90.
 
 In a multistate model, the hazard ratios and the absolute risk provide 
-complimentary into the model, both are important and neither is sufficient.
+complimentary information about the model, both are important and 
+neither is sufficient.
 This has been been reinforced for us in multiple analyses.
 
 
