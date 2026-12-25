@@ -619,12 +619,13 @@ the absolute risks from a multi-state hazards model.
 #|  Hazard ratios for the two covariates and the 7 transitions;
 #|  closed circle = separate hazards, open = shared mc:death baseline hazard
 xx <- summary(nfit2)$conf.int[,c(1,3,4)]
-xx2 <- summary(nfit3)$conf.int[,c(1,3,4)]
+xx2 <- summary(nfit3c)$conf.int[,c(1,3,4)]  
 ii <- c(1,3,5,7,9,11,13)
 ii <- c(ii, ii+1)
 yy <- c(15:9, 7:1)
 oldpar <- par(mar=c(5,7,1,1))
-matplot(xx, yy, log='x', type='n', xlab="Hazard Ratio", ylab="", yaxt='n')
+matplot(xx, yy, log='x', type='n', ylim=c(1, 15.35),
+        xlab="Hazard Ratio", ylab="", yaxt='n')
 points(xx[ii,1], yy, pch=19)
 segments(xx[ii,2], yy, xx[ii,3], yy)
 points(xx2[ii,1], yy+.35, col=2)
@@ -662,23 +663,24 @@ which is also as we might have predicted.
 tdata <- expand.grid(nafld=0:1, male=0:1)
 # it would be neat to package the work below as a function, 
 #  but update(nfit2, subset=) just doesn't work inside a function
-temp <- matrix(0, 15, 20)   # 15 jackknife reps, 20 sojourn times
+temp1 <- matrix(0, 15, 20)   # 15 jackknife reps, 20 sojourn times
 for (i in 1:15) {
     tfit <- update(nfit2, subset=(id%%15 != (i-1)))
     tsurv <- survfit(tfit, newdata=tdata, start.time=50, p0=c(1,0,0,0,0))
-    temp[i,] <- summary(tsurv, rmean=100)$table[, "rmean"]
+    temp1[i,] <- summary(tsurv, rmean=100)$table[, "rmean"]
 }
-jvar <- apply(temp, 2, function(x) (19/20)*sum((x-mean(x))^2))
+jvar <- apply(temp1, 2, function(x) (19/20)*sum((x-mean(x))^2))
 jstd1 <- matrix(sqrt(jvar), 4, 5,
                 dimnames=list(c("F normal", "F NAFLD", "M normal", "M NAFLD"),
                               nfit2$states))
 # now nfit3
+temp2 <- temp1
 for (i in 1:15) {
-    tfit <- update(nfit3, subset=(id%%15 != (i-1)))
+    tfit <- update(nfit3c, subset=(id%%15 != (i-1)))
     tsurv <- survfit(tfit, newdata=tdata, start.time=50, p0=c(1,0,0,0,0))
-    temp[i,] <- summary(tsurv, rmean=100)$table[, "rmean"]
+    temp2[i,] <- summary(tsurv, rmean=100)$table[, "rmean"]
 }
-jvar <- apply(temp, 2, function(x) (19/20)*sum((x-mean(x))^2))
+jvar <- apply(temp2, 2, function(x) (19/20)*sum((x-mean(x))^2))
 jstd2 <- matrix(sqrt(jvar), 4, 5,
                 dimnames=list(c("F normal", "F NAFLD", "M normal", "M NAFLD"),
                               nfit2$states))
